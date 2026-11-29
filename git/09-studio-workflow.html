@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Studio Git Workflow · Study</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<nav class="top"><a href="../index.html">Study</a><span>/</span><a href="index.html">Git</a></nav>
+<main>
+<h1>Shipping a code change, studio style</h1>
+<p class="meta">Teacher's lesson, 28 Nov 2026 · the whole loop in eight steps · 8 min</p>
+
+<div class="box tldr"><span class="label">In one breath</span>
+<p><b>Review → Branch → Build → Commit → Push → Pull Request → Merge → Clean up.</b> <code>main</code> must always
+compile, because the whole team builds from it. So every change lives on its own short-lived branch, gets built and
+reviewed, and only then joins <code>main</code> as a merge commit you can revert in one step.</p>
+</div>
+
+<p>The teacher's example: the course's damage exec calc (<code>UGEExecCalc_DamageTaken</code>) gained a
+<code>FWarriorDamageCapture</code> struct capturing <b>AttackPower</b> from the attacker (Source) and <b>DefensePower</b>
+from the victim (Target). Two files, 43 lines, shipped as PR #5.</p>
+
+<h2>1 · Review your own change</h2>
+<pre><code>git status --short     # which files
+git diff               # every line added/removed</code></pre>
+<p>You're the first reviewer. Reading the diff catches debug prints, stray edits and files you never meant to touch.
+(Detail: <a href="01-where-changes-live.html">where changes live</a>.)</p>
+
+<h2>2 · Create a feature branch</h2>
+<pre><code>git switch -c feature/damage-taken-capture</code></pre>
+<ul>
+<li><b>Never work on <code>main</code>.</b> Uncommitted changes come with you when you create the branch, so it's fine to
+realise late.</li>
+<li>Naming: <code>feature/…</code> new work, <code>fix/…</code> bugs, <code>chore/…</code> cleanup. One branch per topic.</li>
+</ul>
+
+<h2>3 · Build before you commit</h2>
+<pre><code>Build.bat GOWEditor Win64 Development -Project="…\GOW.uproject" -WaitMutex
+...
+Result: Succeeded</code></pre>
+<ul>
+<li>If it doesn't build, it doesn't get committed. A broken <code>main</code> blocks everyone. Studios also run
+<b>CI</b> (automated builds on every push), but you check first.</li>
+<li>The build showed a <code>C4996</code> warning: <code>DynamicAbilityTags</code> is deprecated, use
+<code>GetDynamicSpecSourceTags()</code>. <b>That's the same thing flagged in your WadOfGore code</b>
+(<a href="../gow/12-ability-input.html">lesson 12</a>). The teacher's rule: it's in <i>another</i> file, so <b>don't fix it in this
+commit</b>. Log it as its own task.</li>
+</ul>
+
+<h2>4 · Commit with a clear message</h2>
+<pre><code>git add Source/.../GEExecCalc_DamageTaken.cpp Source/.../GEExecCalc_DamageTaken.h
+git commit
+
+Capture AttackPower and DefensePower in DamageTaken exec calc
+
+Add FWarriorDamageCapture using DECLARE/DEFINE_ATTRIBUTE_CAPTUREDEF so
+the execution calculation reads AttackPower from the source (attacker)
+and DefensePower from the target (victim).</code></pre>
+<ul>
+<li><b>Stage by name.</b> <code>git add .</code> sweeps in editor junk and assets you didn't mean to change.</li>
+<li><b>Message shape:</b> short summary in the <b>imperative</b> ("Add…", "Fix…", "Capture…"), blank line, then a body
+saying what and <i>why</i>. A trick: the summary should finish the sentence "If applied, this commit will…".</li>
+</ul>
+
+<h2>5 · Push the branch</h2>
+<pre><code>git push -u origin feature/damage-taken-capture</code></pre>
+<p>Until now the commit only exists on your PC. Pushing backs it up and shows it to the team. <code>-u</code> links
+the local branch to the remote one, so after this a plain <code>git push</code> / <code>git pull</code> is enough.</p>
+
+<h2>6 · Open a Pull Request</h2>
+<pre><code>## What      Adds FWarriorDamageCapture to UGEExecCalc_DamageTaken...
+## Why       The next step reads these in Execute_Implementation.
+## Testing
+- [x] GOWEditor Win64 Development builds
+- [ ] PIE damage test, once Execute_Implementation is written
+## Notes     Commented-out "Slow Way" block kept as a learning reference.</code></pre>
+<ul>
+<li>The PR is where a lead reviews and CI checks the build. Solo, review it yourself in <b>Files changed</b>.</li>
+<li><b>The testing checklist is honest</b>: the unticked box says what <i>hasn't</i> been tested. A reviewer trusts
+that far more than "tested, works".</li>
+<li>Comment on any line. The teacher's example: "Should the commented-out Slow Way block be removed before
+merging?" (More: <a href="04-pull-requests.html">pull requests</a>.)</li>
+</ul>
+
+<h2>7 · Merge into main</h2>
+<pre><code>gh pr merge 5 --merge        # or the green "Create a merge commit" button
+
+*   4c622e4 Merge pull request #5 from …/feature/damage-taken-capture
+|\
+| * d2e066c Capture AttackPower and DefensePower in DamageTaken exec calc
+|/
+*   df2631a Remove accidentally committed dev/null hook files (#4)</code></pre>
+<p><b>Why a merge commit:</b> history shows exactly where the feature started and joined. If it breaks the game,
+<code>git revert -m 1 4c622e4</code> undoes the <b>whole feature in one step</b>.</p>
+<div class="table-wrap"><table>
+<tr><th>GitHub merge button</th><th>Result</th></tr>
+<tr><td>Create a merge commit</td><td>Keeps every branch commit plus a merge commit. The teacher's choice.</td></tr>
+<tr><td>Squash and merge</td><td>The whole branch becomes <b>one</b> commit on main. Tidy, but the branch's individual commits are lost.</td></tr>
+<tr><td>Rebase and merge</td><td>Replays the commits onto main in a straight line, with no merge commit.</td></tr>
+</table></div>
+<p>Studios pick one and stick to it. All three are fine; what matters is consistency. (See
+<a href="03-branches-merge.html">branches and merging</a>.)</p>
+
+<h2>8 · Clean up</h2>
+<pre><code>git switch main
+git pull
+git branch -d feature/damage-taken-capture   # -d refuses if unmerged: a safety net
+git fetch --prune                            # forget remote branches deleted on GitHub
+git status -sb                               # ## main...origin/main  → in sync</code></pre>
+<p>A merged branch has done its job. Reusing it gives confusing history and fake conflicts. Start the next task on a
+<b>fresh branch from an up-to-date main</b>.</p>
+
+<h2>The loop, every time</h2>
+<pre><code>git switch main &amp;&amp; git pull          # start from latest main
+git switch -c feature/&lt;topic&gt;
+#   ...write code...
+git status &amp;&amp; git diff                 # review
+#   build in Unreal                     # must compile
+git add &lt;files&gt; &amp;&amp; git commit
+git push -u origin feature/&lt;topic&gt;
+#   PR → review → merge → delete branch → back to main</code></pre>
+
+<h2>Common mistakes</h2>
+<div class="table-wrap"><table>
+<tr><th>Mistake</th><th>What goes wrong</th><th>Instead</th></tr>
+<tr><td>Committing on <code>main</code></td><td>Untested code reaches everyone at once</td><td>Branch first</td></tr>
+<tr><td><code>git add .</code></td><td>Junk and unrelated assets committed</td><td>Add files by name</td></tr>
+<tr><td>Committing without building</td><td>The next person can't open the project</td><td>Build, then commit</td></tr>
+<tr><td>"fixed stuff"</td><td>Nobody knows what or why</td><td>Imperative summary + body</td></tr>
+<tr><td>Mixing unrelated fixes</td><td>Hard to review, can't revert cleanly</td><td>One topic per commit and PR</td></tr>
+<tr><td>Reusing a merged branch</td><td>Fake conflicts, tangled history</td><td>New branch per task</td></tr>
+<tr><td>Committing <code>Binaries/</code>, <code>Intermediate/</code>, <code>Saved/</code></td><td>Gigabytes of generated files</td><td><code>.gitignore</code> them</td></tr>
+<tr><td><code>.uasset</code> without LFS</td><td>Repo bloat, and binaries can't merge anyway</td><td>Git LFS (<a href="07-unreal-teams.html">Unreal teams</a>)</td></tr>
+</table></div>
+
+<div class="box say"><span class="label">Say it in an interview</span>
+<p>"Short-lived feature branch off an up-to-date main, build locally before committing, one topic per commit with an
+imperative message, a PR with an honest testing checklist, merge commit so the feature reverts in one step, then
+delete the branch. And unrelated warnings I notice go in a separate task, not the same PR."</p>
+</div>
+
+<section class="quiz">
+<h2>Quiz yourself</h2>
+<details class="q"><summary>Name the eight steps in order.</summary>
+<div class="a"><p>Review, Branch, Build, Commit, Push, Pull Request, Merge, Clean up.</p></div></details>
+<details class="q"><summary>Why must <code>main</code> always compile?</summary>
+<div class="a"><p>Everyone builds from it. One broken commit blocks the whole team until it's fixed.</p></div></details>
+<details class="q"><summary>You notice a deprecation warning in an unrelated file during your build. What do you do?</summary>
+<div class="a"><p>Leave it out of this commit and log it as a separate task. One change per commit and per PR.</p></div></details>
+<details class="q"><summary>What's wrong with <code>git add .</code>?</summary>
+<div class="a"><p>It stages every changed file, including editor junk and assets you didn't mean to touch. Stage by name.</p></div></details>
+<details class="q"><summary>What shape should a commit message have?</summary>
+<div class="a"><p>A short imperative summary ("Capture…", "Fix…"), a blank line, then a body explaining what and why.</p></div></details>
+<details class="q"><summary>What does <code>-u</code> do in <code>git push -u origin &lt;branch&gt;</code>?</summary>
+<div class="a"><p>Sets the upstream: links the local branch to the remote one, so later plain push/pull work.</p></div></details>
+<details class="q"><summary>Why leave a box unticked in the PR testing checklist?</summary>
+<div class="a"><p>Honesty. It tells the reviewer exactly what hasn't been tested yet (the PIE damage test), which is more useful than claiming it all works.</p></div></details>
+<details class="q"><summary>Why use a merge commit instead of squash?</summary>
+<div class="a"><p>It keeps the branch's commits and records where the feature joined main, so the whole feature can be reverted in one step. Squash makes it one commit and drops the individual history.</p></div></details>
+<details class="q"><summary>Why delete a branch after merging, and what does <code>git fetch --prune</code> do?</summary>
+<div class="a"><p>A reused branch causes confusing history and fake conflicts. --prune removes your local copies of remote branches that were deleted on GitHub.</p></div></details>
+<details class="q"><summary>Why does <code>git branch -d</code> sometimes refuse?</summary>
+<div class="a"><p>The branch has commits not merged anywhere. -d protects you; -D forces it.</p></div></details>
+</section>
+
+<div class="page-end"></div>
+</main>
+<script src="../assets/site.js"></script>
+</body>
+</html>

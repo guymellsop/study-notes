@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Substrate Toon BSDF · Study</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<nav class="top"><a href="../index.html">Study</a><span>/</span><a href="index.html">Shaders</a></nav>
+<main>
+<h1>Substrate and the Toon BSDF: real cel lighting</h1>
+<p class="meta">THRUST · UE 5.8 source checked · 9 min</p>
+
+<div class="box tldr"><span class="label">In one breath</span>
+<p>An <b>Unlit</b> material never receives light, so cel "lighting" has to be faked: you pass light directions in
+by hand (custom primitive data, distance fields). <b>Substrate</b> is Unreal's newer material system. One of its
+building blocks, the <b>Toon BSDF</b>, is a <i>lit</i> material that receives the engine's real lights and shadows,
+then <b>looks the result up in a colour ramp</b> (a <b>Toon Profile</b> asset) instead of shading it smoothly. You
+get bands, real shadows and every light in the level, for free.</p>
+</div>
+
+<h2>Why the month of workarounds was hard</h2>
+<ul>
+<li>An <b>Unlit</b> material outputs one colour straight to the screen. The lighting pass <b>skips it</b>: no light
+direction, no shadow map, no second light.</li>
+<li>So every "light" had to be smuggled in yourself: a direction in custom primitive data, distance fields for
+shadow-ish shapes. Each new light, or a light that moves, meant more plumbing.</li>
+<li>The workaround <i>works</i>, and it's the classic approach on older engines. It just fights the renderer
+instead of using it.</li>
+</ul>
+
+<h2>Words first</h2>
+<div class="table-wrap"><table>
+<tr><th>Term</th><th>Means</th></tr>
+<tr><td><b>BRDF</b></td><td><i>Bidirectional Reflectance Distribution Function</i>: given light coming from one direction, how much
+bounces towards the camera. "Lambert" (matte) and "GGX" (shiny highlight) are BRDFs.</td></tr>
+<tr><td><b>BSDF</b></td><td><i>Scattering</i> instead of <i>Reflectance</i>: a BRDF plus light that goes <b>through</b> the surface
+(transmission). Substrate calls every surface building block a BSDF.</td></tr>
+<tr><td><b>Shading model</b></td><td>The legacy system's fixed menu: Default Lit, Unlit, Subsurface, Clear Coat… one choice per material.</td></tr>
+<tr><td><b>Substrate</b></td><td>The replacement for that menu. Instead of picking from a list, you <b>build</b> a material from BSDF nodes
+and operators (layer one over another, mix two).</td></tr>
+<tr><td><b>Toon Profile</b></td><td>An asset holding the ramps (curves) that turn smooth lighting into bands.</td></tr>
+</table></div>
+
+<h2>What you saw in the editor, explained</h2>
+<h3>The purple "Front Material" pin</h3>
+<p>Wire colour is <b>type</b> in the material editor, like Blueprint pins. Purple means "a Substrate material", not a
+float or colour. With Substrate on, the result node's old pins (Base Color, Roughness…) collapse into that one
+pin. All of those values now live <b>on the BSDF node</b> instead.</p>
+
+<h3>Why Material Domain and Shading Model went grey</h3>
+<p>This is straight from <code>UMaterial::CanEditChange</code> in the engine source:</p>
+<pre><code>// Material domain is no longer tweakable with Substrate.
+// It is instead derived from the graph.</code></pre>
+<p>The engine reads what you plugged into Front Material and <b>works out</b> the domain and shading model from it
+(<code>RebuildShadingModelField</code>). The graph <i>is</i> the setting, so a dropdown that could disagree with it is
+switched off. It's the same idea as the "single source of truth" rule you use in your plugin.</p>
+
+<h3>Why it's available now</h3>
+<p><code>r.Substrate</code> is read-only (set in Project Settings, needs a restart). The 5.8 source comments say projects
+created since 5.7 get Substrate <b>on by default</b>, and older projects keep their old setting. The Toon BSDF itself is
+still tagged <b>Experimental</b> (<code>DevelopmentStatus = "Experimental"</code> on both the node and the profile).</p>
+
+<h2>What the Toon BSDF actually computes (<code>SubstrateToonBSDF.ush</code>)</h2>
+<p>This runs <b>once per light</b> that touches the pixel, in the engine's own lighting pass.</p>
+<pre><code>// Diffuse
+float RampDiffuseNoL = Context.NoL * 0.5 + 0.5;   // half-Lambert: -1..1 to 0..1
+float3 DiffuseRamp   = EvaluateToonProfileDiffuseRamp(ProfileId, RampDiffuseNoL + Dither);
+Sample.DiffuseColor  = DiffuseColor * DiffuseRamp;
+... * TransmittanceShadow * AreaLight.Falloff * AreaLight.FalloffColor ...</code></pre>
+<ol>
+<li><b><code>NoL</code></b> = dot(Normal, LightDirection): 1 facing the light, 0 side-on, −1 facing away. This is the
+number you were reconstructing by hand.</li>
+<li><b><code>* 0.5 + 0.5</code></b> remaps it to 0..1 (called <i>half-Lambert</i>), so the whole dark side gets a range of ramp
+too, instead of everything below 0 being clamped black.</li>
+<li><b>The ramp lookup</b> is the cel step. The curve you draw in the Toon Profile is baked into a small texture, and
+the shader samples it at x = that 0..1 value. A curve with hard steps gives hard bands. You get the band shape by
+<i>drawing</i> it, with no <code>step()</code> or <code>floor()</code> maths.</li>
+<li><b>Multiply</b> by the real <b>shadow</b> (shadow maps, virtual shadow maps, contact shadows) and the light's
+<b>falloff and colour</b>. Two lights means this runs twice and adds up: multi-light cel shading with no extra work.</li>
+</ol>
+<p><b>Specular</b> does the same: a normal GGX highlight is computed, then pushed through a <b>specular ramp</b>,
+which is how you get one hard-edged anime-style highlight instead of a soft blob.</p>
+
+<h2>What the Toon Profile asset controls</h2>
+<div class="table-wrap"><table>
+<tr><th>Setting</th><th>What it does</th></tr>
+<tr><td>Diffuse Ramp</td><td>The bands. Colour curve over 0..1 lighting.</td></tr>
+<tr><td>Diffuse Ramp Offset Texture</td><td>A greyscale texture (−1..1 after remap) that nudges where band edges fall: hand-painted
+shadow shapes. <b>The engine recommends a distance field for it</b>, so your month of distance-field work was the right instinct.</td></tr>
+<tr><td>Specular Ramp</td><td>Same, for highlights.</td></tr>
+<tr><td>Shadow Extinction</td><td>How far light "soaks" into the model for shadows (per metre). Softens self-shadowing.</td></tr>
+<tr><td>Shadow Hatching Pattern</td><td>An RGBA texture: R used just past the lit edge, then G, B, A as it gets darker. Comic-book cross-hatching.</td></tr>
+<tr><td>Diffuse / Specular Indirect Scale</td><td>How much bounced light (Lumen GI) and reflections are allowed in. Turn down to keep it flat.</td></tr>
+<tr><td>Diffuse Ramp Includes Shadow</td><td>Experimental: feeds the shadow <i>into</i> the ramp input, so shadow becomes just another band.</td></tr>
+</table></div>
+<p>The <b>Pattern UVs</b> input on the node drives the offset and hatching textures. It's packed as 12 bits per axis,
+so it can only hold 0..1. Use <code>frac()</code> on tiled UVs before plugging them in.</p>
+
+<div class="box warn"><span class="label">Gotchas</span>
+<ul>
+<li><b>Max 256 Toon Profiles</b> in the project (<code>MAX_TOON_PROFILE_COUNT</code>): the profile ID is packed into 8 bits.</li>
+<li><b>Experimental</b>: settings and assets may change between engine versions. Keep the old Unlit version around until it settles.</li>
+<li><b>Mobile:</b> pattern UVs (ramp offset, hatching) only work with the extended GBuffer, and are skipped otherwise.</li>
+<li>Your <b>outline</b> and colour-boundary mask (<a href="01-ddx-ddy-edges.html">page 1</a>) are separate effects. The Toon BSDF
+does lighting only, not lines.</li>
+<li>Lit materials cost more than Unlit: real lights and shadows are paid for. That's the trade for not plumbing them yourself.</li>
+</ul>
+</div>
+
+<div class="box say"><span class="label">Say it in an interview</span>
+<p>"I first built cel lighting on an Unlit material, feeding light data in myself, which taught me what the lighting
+pass actually provides. Then I moved to Substrate's Toon BSDF, which takes the engine's real per-light N·L and
+shadows and quantises them through a ramp. I'd rather use the renderer than duplicate it."</p>
+</div>
+
+<section class="quiz">
+<h2>Quiz yourself</h2>
+<details class="q"><summary>Why can't an Unlit material react to a light in the level?</summary>
+<div class="a"><p>The lighting pass skips it. It outputs a colour directly, so it never receives light direction, shadows or falloff.</p></div></details>
+<details class="q"><summary>BRDF vs BSDF?</summary>
+<div class="a"><p>BRDF = how light reflects off a surface. BSDF = reflection plus transmission through it. Substrate calls its building blocks BSDFs.</p></div></details>
+<details class="q"><summary>What does Substrate replace?</summary>
+<div class="a"><p>The fixed Shading Model list. You build the material from BSDF nodes and operators instead of picking one model.</p></div></details>
+<details class="q"><summary>Why are Material Domain and Shading Model greyed out with Substrate?</summary>
+<div class="a"><p>They're derived from what's plugged into Front Material, so the graph is the single source of truth and a separate dropdown could only disagree with it.</p></div></details>
+<details class="q"><summary>What does the purple pin colour tell you?</summary>
+<div class="a"><p>The type: a Substrate material, not a float or colour. The old per-property pins moved onto the BSDF node.</p></div></details>
+<details class="q"><summary>What is <code>NoL</code>, and why <code>* 0.5 + 0.5</code>?</summary>
+<div class="a"><p>dot(Normal, LightDirection), from −1 to 1. Remapping to 0..1 (half-Lambert) gives the dark side its own part of the ramp instead of clamping it all to black.</p></div></details>
+<details class="q"><summary>Where do the cel bands actually come from?</summary>
+<div class="a"><p>The Toon Profile's diffuse ramp curve, baked into a texture and sampled at the remapped N·L. Hard steps in the curve give hard bands.</p></div></details>
+<details class="q"><summary>How does the Toon BSDF handle two lights?</summary>
+<div class="a"><p>It runs once per light in the lighting pass, each with its own shadow and falloff, and the results add.</p></div></details>
+<details class="q"><summary>What's the ramp offset texture for, and what kind does the engine recommend?</summary>
+<div class="a"><p>A greyscale texture that shifts where band edges fall (painted shadow shapes). A distance field is recommended.</p></div></details>
+<details class="q"><summary>Why must Pattern UVs stay in 0..1?</summary>
+<div class="a"><p>They're packed into 12 bits per axis in the GBuffer and clamped. Use frac() on tiled UVs.</p></div></details>
+<details class="q"><summary>What doesn't the Toon BSDF do for you?</summary>
+<div class="a"><p>Outlines and edge lines. Those are still separate (post-process, inverted hull, the ddx/ddy mask).</p></div></details>
+</section>
+
+<div class="page-end"></div>
+</main>
+<script src="../assets/site.js"></script>
+</body>
+</html>

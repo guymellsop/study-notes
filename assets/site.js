@@ -42,8 +42,10 @@ const TOPICS = [
   { cat: "git", url: "git/06-undoing.html", title: "Undoing things safely" },
   { cat: "git", url: "git/07-unreal-teams.html", title: "Git in Unreal teams: binaries, LFS, locking, Perforce" },
   { cat: "git", url: "git/08-perforce.html", title: "Perforce refresher" },
+  { cat: "git", url: "git/09-studio-workflow.html", title: "Shipping a code change, studio style" },
   // Shaders
   { cat: "shaders", url: "shaders/01-ddx-ddy-edges.html", title: "ddx, ddy and the colour boundary mask" },
+  { cat: "shaders", url: "shaders/02-substrate-toon.html", title: "Substrate and the Toon BSDF: real cel lighting" },
   // Performance
   { cat: "perf", url: "perf/profiling-triage.html", title: "22 fps, 20 minutes: profiling triage" },
   // Portfolio
