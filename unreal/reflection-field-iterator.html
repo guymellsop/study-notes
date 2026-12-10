@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Reflection and TFieldIterator · Study</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<nav class="top"><a href="../index.html">Study</a><span>/</span><a href="index.html">Unreal internals</a></nav>
+<main>
+<h1>Reflection and TFieldIterator: sort by any property</h1>
+<p class="meta">THRUST · <code>AVehiclePartOverviewActor</code> · UE 5.8 source checked · 9 min</p>
+
+<div class="box tldr"><span class="label">In one breath</span>
+<p>Every <code>UPROPERTY</code> is recorded by UHT in a list your program can read <b>at runtime</b>: its name, its
+type, and where it lives inside the object. That's <b>reflection</b>. <code>TFieldIterator</code> walks that list. So
+instead of hand-writing an enum of "sortable fields", you <b>ask the class what numbers it has</b>. A property added
+tomorrow is sortable with no other change.</p>
+</div>
+
+<h2>Your code</h2>
+<pre><code>TArray&lt;FName&gt; AVehiclePartOverviewActor::GetSortablePropertyNames() const
+{
+    TArray&lt;FName&gt; Out;
+    if (UClass* Cls = PartAssetClass.LoadSynchronous())
+    {
+        for (TFieldIterator&lt;FNumericProperty&gt; It(Cls); It; ++It)
+        {
+            Out.Add(It-&gt;GetFName());
+        }
+    }
+    return Out;
+}
+
+UPROPERTY(EditAnywhere, Category = "Sorting", meta = (
+    EditCondition = "SortKey == EPartOverviewSortKey::DataAssetProperty",
+    GetOptions = "GetSortablePropertyNames"))
+FName SortPropertyName;</code></pre>
+
+<h2>What reflection is</h2>
+<p>Plain C++ forgets names when it compiles. <code>MaxHealth</code> becomes "4 bytes at offset 36" and the word is gone.
+Unreal keeps them. Here's how:</p>
+<ol>
+<li><b>UHT</b> reads your header before the compiler does (see <a href="../cpp/how-unreal-builds.html">how Unreal builds</a>).</li>
+<li>For every <code>UPROPERTY</code> it writes code into <code>.generated.h</code>/<code>.gen.cpp</code> describing it.</li>
+<li>At startup that description becomes an <b><code>FProperty</code></b> object attached to the class's <code>UClass</code>, holding
+the name, the type, the <b>offset</b> inside the object, the flags, and the metadata.</li>
+</ol>
+<p>This list is what drives the Details panel, saving and loading (<a href="saved-vs-runtime-state.html">serialisation</a>),
+Blueprint pins, replication, and garbage collection (<a href="garbage-collection.html">GC</a>). Your sort tool reads the
+same list the editor uses.</p>
+
+<h2><code>TFieldIterator&lt;T&gt;</code>, piece by piece</h2>
+<div class="table-wrap"><table>
+<tr><th>Part</th><th>Meaning</th></tr>
+<tr><td><code>TFieldIterator&lt;FNumericProperty&gt;</code></td><td>A template (<a href="../gow/09-templates.html">T again</a>): "walk the fields, but only give me the ones that
+are numeric properties". The type <i>is</i> the filter.</td></tr>
+<tr><td><code>It(Cls)</code></td><td>Start at this class's property list.</td></tr>
+<tr><td><code>It;</code></td><td>Converts to <code>bool</code>: false when it runs out.</td></tr>
+<tr><td><code>++It</code></td><td>Next matching property.</td></tr>
+<tr><td><code>It-&gt;GetFName()</code></td><td><code>-&gt;</code> gives you the <code>FNumericProperty*</code>, and this is its name, e.g. <code>MaxHealth</code>.</td></tr>
+</table></div>
+<p><b>Default flags</b> (from <code>UnrealType.h</code>): <code>IncludeSuper | IncludeDeprecated</code>. So for
+<code>UDataAsset_ThrusterInfoBase</code> you also get every inherited field: <code>Cost</code>, <code>MaxHealth</code>,
+<code>Durability</code>, <code>Density</code>, all from <code>VehiclePartInfoBase</code>. Pass
+<code>EFieldIterationFlags::None</code> for just the class's own fields.</p>
+
+<h3>What counts as <code>FNumericProperty</code></h3>
+<div class="table-wrap"><table>
+<tr><th>Included</th><th>Not included</th></tr>
+<tr><td><code>float</code>, <code>double</code>, <code>int32</code>, <code>int64</code>, <code>uint8</code>…<br>and
+<code>TEnumAsByte</code> (a byte property with an enum, so watch for it)</td><td><code>bool</code> (<code>FBoolProperty</code>),
+<code>enum class</code> (<code>FEnumProperty</code>), <code>FText</code>, soft pointers, arrays…<br>
+and <b>anything inside a struct</b></td></tr>
+</table></div>
+
+<div class="box warn"><span class="label">The struct gap, using your own part data</span>
+<p>The iterator walks only the <b>top level</b> of the class. <code>UDataAsset_ControlSurfaceInfoBase</code> has
+<code>FAeroSpec Aero</code>, which is one <code>FStructProperty</code>, not a number. So <b><code>DragCoefficient</code>,
+<code>LiftCoefficient</code> and <code>ReferenceArea</code> won't appear in your dropdown</b>, and neither will
+<code>FTetherSpec</code>'s fields. If you want them, recurse:</p>
+<pre><code>static void GatherNumeric(const UStruct* Type, const FString&amp; Prefix, TArray&lt;FName&gt;&amp; Out)
+{
+    for (TFieldIterator&lt;FProperty&gt; It(Type); It; ++It)
+    {
+        const FString Name = Prefix + It-&gt;GetName();
+        if (It-&gt;IsA&lt;FNumericProperty&gt;())
+            Out.Add(FName(Name));                                   // "MaxHealth"
+        else if (const FStructProperty* S = CastField&lt;FStructProperty&gt;(*It))
+            GatherNumeric(S-&gt;Struct, Name + TEXT("."), Out);       // "Aero.DragCoefficient"
+    }
+}</code></pre>
+<p>Then the sort has to follow the same dotted path down when reading the value. Decide whether
+<code>FVector</code>'s X/Y/Z belong in the list. This recursion would include them.</p>
+</div>
+
+<h2><code>GetOptions</code>: the dropdown half</h2>
+<ul>
+<li><code>meta = (GetOptions = "FuncName")</code> on an <code>FName</code> or <code>FString</code> property makes the Details panel call that
+function and show a <b>dropdown</b> instead of a text box. The function must be a <code>UFUNCTION</code>, because the editor
+finds it <i>by name</i>, through reflection again.</li>
+<li>It's called whenever the dropdown opens, so changing <code>PartAssetClass</code> changes the list straight away.</li>
+<li>The stored value is just an <code>FName</code>. If a property is later renamed, a saved actor keeps the old name and
+won't match. Handle "not found" gracefully. (The same name-resolution problem is behind redirects.)</li>
+</ul>
+
+<h2>The other half: reading a value by name and sorting</h2>
+<p>Your header declares <code>Rebuild()</code> but the sort isn't written yet. This is how reflection reads a value it only knows
+by name:</p>
+<pre><code>const FNumericProperty* Prop =
+    CastField&lt;FNumericProperty&gt;(Cls-&gt;FindPropertyByName(SortPropertyName));
+if (!Prop) { return; }                         // renamed, or not numeric
+
+auto ValueOf = [Prop](const UObject* Asset) -&gt; double
+{
+    const void* Ptr = Prop-&gt;ContainerPtrToValuePtr&lt;void&gt;(Asset);   // object address + offset
+    return Prop-&gt;IsFloatingPoint()
+        ? Prop-&gt;GetFloatingPointPropertyValue(Ptr)
+        : (double)Prop-&gt;GetSignedIntPropertyValue(Ptr);
+};
+
+Assets.Sort([&amp;ValueOf](const UDataAsset_VehiclePartInfoBase&amp; A,
+                         const UDataAsset_VehiclePartInfoBase&amp; B)
+{
+    return ValueOf(&amp;A) &lt; ValueOf(&amp;B);
+});</code></pre>
+<ul>
+<li><b><code>FindPropertyByName</code></b> also searches superclasses.</li>
+<li><b><code>ContainerPtrToValuePtr</code></b> = "start of the object + this property's offset". That's all a property
+lookup really is: <a href="../cpp/pointers-references-const.html">pointer arithmetic</a> driven by data.</li>
+<li><b>Convert everything to <code>double</code></b> so one comparison works for floats and ints.</li>
+<li><code>TArray&lt;T*&gt;::Sort</code> hands the predicate <b>references</b> (it dereferences the pointers for you), hence
+<code>&amp;A</code>. A null entry crashes it, so filter nulls out first.</li>
+<li>Look the property up <b>once</b>, outside the sort. The lambda captures it (<a href="../cpp/lambdas.html">lambdas</a>),
+and comparisons just read memory.</li>
+</ul>
+
+<h2>Why this beats the enum</h2>
+<div class="table-wrap"><table>
+<tr><th>Hand-written enum</th><th>Reflection</th></tr>
+<tr><td>Add a field → also add an enumerator and a <code>switch</code> case</td><td>Add a field → it's in the dropdown</td></tr>
+<tr><td>Forget one → silently unsortable</td><td>Can't forget</td></tr>
+<tr><td>One list for all part classes</td><td>Each class lists <b>its own</b> fields (thrusters get thrust, batteries get capacity)</td></tr>
+<tr><td>Type-checked, fast</td><td>Checked at runtime, slightly slower, names can go stale</td></tr>
+</table></div>
+<p>Your enum still makes sense for the <b>non-property</b> keys (<code>BoundingSize</code>, <code>TriangleCount</code>, …), which are
+computed from the mesh and aren't fields. That's why <code>DataAssetProperty</code> is one enumerator that hands over to
+reflection. It's a good split.</p>
+
+<div class="box warn"><span class="label">Small things in the current file</span>
+<ul>
+<li><b><code>Rebuild()</code> and <code>PostEditChangeProperty</code> are declared but not defined.</b> <code>Rebuild</code> is a
+<code>UFUNCTION</code>, so UHT generates a call to it and the build fails at <b>link</b> time ("unresolved external
+symbol") until you write the body.</li>
+<li>Exposing <b>every</b> numeric field includes ones that make no sense to sort by. If the list gets noisy, filter by a
+flag (<code>It-&gt;HasAnyPropertyFlags(CPF_Edit)</code>) or by your own metadata (<code>It-&gt;HasMetaData(TEXT("Sortable"))</code>).</li>
+<li><b>This is an editor tool, and it's correctly marked <code>IsEditorOnly</code></b>. Reflection works in shipped builds too, but
+metadata (<code>GetOptions</code>, display names) is <b>editor-only</b> and stripped from cooked games.</li>
+</ul>
+</div>
+
+<div class="box say"><span class="label">Say it in an interview</span>
+<p>"For an editor overview tool I used reflection instead of a hand-maintained enum: a <code>TFieldIterator</code>
+over the part class's numeric properties feeds a <code>GetOptions</code> dropdown, and the sort reads the value by name
+through <code>FNumericProperty</code>. New fields become sortable automatically. Struct members need explicit recursion,
+which I handle with dotted paths."</p>
+</div>
+
+<section class="quiz">
+<h2>Quiz yourself</h2>
+<details class="q"><summary>What is reflection in Unreal, and who generates it?</summary>
+<div class="a"><p>Runtime data describing each UPROPERTY/UFUNCTION (name, type, offset, flags, metadata). UHT generates it from your headers.</p></div></details>
+<details class="q"><summary>What does the template argument in <code>TFieldIterator&lt;FNumericProperty&gt;</code> do?</summary>
+<div class="a"><p>It filters: only fields of that property type (or subclasses) are visited.</p></div></details>
+<details class="q"><summary>Does <code>TFieldIterator</code> include inherited properties by default?</summary>
+<div class="a"><p>Yes. The default flags are IncludeSuper | IncludeDeprecated. Pass EFieldIterationFlags::None for the class's own fields only.</p></div></details>
+<details class="q"><summary>Why won't <code>DragCoefficient</code> appear in your sort dropdown?</summary>
+<div class="a"><p>It's inside the FAeroSpec struct. The iterator sees one FStructProperty, not its members. You'd need to recurse into FStructProperty::Struct.</p></div></details>
+<details class="q"><summary>Is a <code>bool</code> UPROPERTY an <code>FNumericProperty</code>? An <code>enum class</code>?</summary>
+<div class="a"><p>Neither. FBoolProperty and FEnumProperty derive from FProperty directly. A TEnumAsByte is an FByteProperty, which <i>is</i> numeric.</p></div></details>
+<details class="q"><summary>What does <code>meta = (GetOptions = "Func")</code> do, and what must Func be?</summary>
+<div class="a"><p>Turns an FName/FString property into a dropdown filled by Func. Func must be a UFUNCTION so the editor can find it by name.</p></div></details>
+<details class="q"><summary>How do you read a numeric property's value from an object when you only know its name?</summary>
+<div class="a"><p>FindPropertyByName, CastField&lt;FNumericProperty&gt;, ContainerPtrToValuePtr(Object), then GetFloatingPointPropertyValue or GetSignedIntPropertyValue.</p></div></details>
+<details class="q"><summary>What is <code>ContainerPtrToValuePtr</code> actually doing?</summary>
+<div class="a"><p>Object address plus the property's stored offset: pointer arithmetic driven by reflection data.</p></div></details>
+<details class="q"><summary>Reflection vs a hand-written enum of sort keys: one advantage and one cost?</summary>
+<div class="a"><p>Advantage: new fields appear automatically and per class. Cost: checked at runtime, and a saved FName can go stale after a rename.</p></div></details>
+<details class="q"><summary>A <code>UFUNCTION</code> is declared but never defined. When does it fail?</summary>
+<div class="a"><p>At link time. UHT's generated code calls it, giving an unresolved external symbol.</p></div></details>
+<details class="q"><summary>Does <code>GetOptions</code> metadata exist in a shipped game?</summary>
+<div class="a"><p>No. Metadata is editor-only and stripped on cook. The property reflection itself still exists.</p></div></details>
+</section>
+
+<div class="page-end"></div>
+</main>
+<script src="../assets/site.js"></script>
+</body>
+</html>
