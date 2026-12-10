@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Drag Coefficient · Study</title>
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body>
+<nav class="top"><a href="../index.html">Study</a><span>/</span><a href="index.html">Physics</a></nav>
+<main>
+<h1>Drag coefficient: what that float actually means</h1>
+<p class="meta">THRUST · <code>FAeroSpec</code> on control surfaces and parachutes · 9 min</p>
+
+<div class="box tldr"><span class="label">In one breath</span>
+<p>Drag is the air pushing back against motion. The <b>drag coefficient</b> (C<sub>d</sub>) is a plain number with no
+units that says <b>how badly a shape cuts through air</b>: about 0.04 for a teardrop, about 1.2 for a flat plate
+face-on. It's the only part of the drag equation that depends on <i>shape</i>. Speed, air and size are separate inputs.</p>
+</div>
+
+<h2>Where it lives in your code</h2>
+<pre><code>// PartDataTypes.h
+USTRUCT(BlueprintType)
+struct THRUST_API FAeroSpec
+{
+    float DragCoefficient = 0.f;
+    float LiftCoefficient = 0.f;   // Zero for a parachute.
+    float ReferenceArea   = 0.f;   // Fully deployed.
+};
+
+// DataAsset_ControlSurfaceInfoBase.h
+UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Aero")
+FAeroSpec Aero;</code></pre>
+<p>It's a <b>struct, not a base class</b>, because control surfaces and parachutes sit in different branches of the part
+tree, and UObject single inheritance can't give both a shared aero parent (your <code>THRUST_PART_DATA.md</code>
+explains this). At the moment <b>nothing reads it</b>: it's data waiting for the flight model.</p>
+
+<h2>The drag equation</h2>
+<pre><code>Drag = ½ × ρ × v² × Cd × A</code></pre>
+<div class="table-wrap"><table>
+<tr><th>Symbol</th><th>Meaning</th><th>In THRUST</th></tr>
+<tr><td><b>ρ</b> (rho)</td><td>Air density, about 1.225 kg/m³ at sea level</td><td>Deliberately constant, so chutes don't silently weaken with altitude</td></tr>
+<tr><td><b>v</b></td><td>Speed through the air</td><td>The part's velocity, worked out each frame</td></tr>
+<tr><td><b>C<sub>d</sub></b></td><td>Shape factor, no units</td><td><code>DragCoefficient</code></td></tr>
+<tr><td><b>A</b></td><td>Reference area the coefficient was measured against</td><td><code>ReferenceArea</code> × how far it's deployed × how much it faces the wind</td></tr>
+</table></div>
+<p><b>½ρv²</b> has a name: <b>dynamic pressure</b>, the pressure of air you're slamming into. Then C<sub>d</sub> × A
+says how much of that pressure this part actually catches.</p>
+
+<h3>The v² is the important bit</h3>
+<ul>
+<li>Double the speed = <b>four times</b> the drag. Triple = nine times.</li>
+<li>That's why things have a <b>terminal velocity</b>: gravity is constant, but drag climbs with v² until it matches
+gravity and the object stops speeding up.</li>
+<li>For gameplay: a parachute that does almost nothing at walking pace is a wall at speed. Tuning C<sub>d</sub> feels
+non-linear because the <i>equation</i> is.</li>
+</ul>
+
+<h2>Real-world values, for a sense of scale</h2>
+<div class="table-wrap"><table>
+<tr><th>Shape</th><th>C<sub>d</sub> (approx.)</th></tr>
+<tr><td>Streamlined teardrop</td><td>0.04</td></tr>
+<tr><td>Modern car</td><td>0.25–0.35</td></tr>
+<tr><td>Sphere</td><td>0.47</td></tr>
+<tr><td>Cube, face-on</td><td>1.05</td></tr>
+<tr><td>Flat plate, face-on</td><td>about 1.2</td></tr>
+<tr><td>Round parachute canopy</td><td>about 1.3–1.5 (cupped shape catches air)</td></tr>
+</table></div>
+<p>These are textbook ballparks. In a game, treat them as a <b>starting point and then tune by feel</b>. C<sub>d</sub> is
+only meaningful together with the area it was measured against. A large area with a small C<sub>d</sub> can equal a small
+area with a large one, so pick one convention per part family and keep to it.</p>
+
+<h2>Presented area: drag needs a direction</h2>
+<pre><code>PresentedArea = ReferenceArea * DeployFraction * |dot(PartNormal, VelocityDirection)|
+Drag          = 0.5 * Rho * v^2 * DragCoefficient * PresentedArea      // opposing velocity</code></pre>
+<ul>
+<li><b><code>dot(PartNormal, VelocityDirection)</code></b> is the same trick as N·L in the
+<a href="../shaders/02-substrate-toon.html">toon shader</a>: 1 when the part faces straight into the wind, 0 when edge-on.</li>
+<li><b><code>|abs|</code></b>: a plate catches air from the front or the back.</li>
+<li><b><code>DeployFraction</code></b> (0..1) comes from the part's output, so a half-open chute is an airbrake.</li>
+<li><b>"Opposing velocity"</b>: the force vector is <code>-VelocityDirection * Drag</code>. Drag always points backwards
+along the motion, never along the part's normal. That's the difference between drag and lift.</li>
+</ul>
+
+<h2>Drag vs lift</h2>
+<p>Air hitting a surface makes one force. It's split into two parts by convention:</p>
+<ul>
+<li><b>Drag</b>: the part <b>parallel</b> to the airflow, pushing back. C<sub>d</sub>.</li>
+<li><b>Lift</b>: the part <b>perpendicular</b> to the airflow. Same equation shape, with C<sub>l</sub> instead of C<sub>d</sub>.
+Not necessarily "up": a rudder's lift is sideways.</li>
+</ul>
+<p>A <b>control surface</b> (flap, rudder, aileron) mostly works through <b>lift</b>. Deflect it and the sideways force
+at its position <b>turns</b> the craft. Drag is the price you pay for that, which is why big deflections slow you
+down.</p>
+
+<div class="box warn"><span class="label">A question your design hasn't answered yet</span>
+<p>In real wings, C<sub>l</sub> and C<sub>d</sub> <b>change with angle of attack</b> (the angle between the surface and the
+airflow). Lift rises roughly in a straight line up to about 15°, then the wing <b>stalls</b> and lift collapses. Drag
+keeps rising. Your design doc says wings make "lift + drag from local velocity and angle of attack", but
+<code>FAeroSpec</code> holds <b>one</b> number for each. For drag, the <code>|dot|</code> on area already handles the angle.
+For lift, a single float can only be the <i>peak</i> or the <i>slope</i>, so something has to supply the curve:</p>
+<ul>
+<li>A formula (a flat plate's lift is roughly proportional to sin 2α, peaking at 45°), or</li>
+<li>A <code>UCurveFloat</code> of C<sub>l</sub> against angle per part (what flight sims do).</li>
+</ul>
+<p>Not a bug, because nothing reads it yet. It's just worth deciding before the flight model does.</p>
+</div>
+
+<h2>Applying it in Unreal</h2>
+<pre><code>// Per part, per physics tick (sketch, not THRUST code)
+const FVector PartPos = /* part's world location */;
+const FVector V   = Body-&gt;GetPhysicsLinearVelocityAtPoint(PartPos);  // includes spin
+const float Speed = V.Size();
+if (Speed &gt; KINDA_SMALL_NUMBER)
+{
+    const FVector Dir   = V / Speed;
+    const float   Area  = Aero.ReferenceArea * Deploy * FMath::Abs(FVector::DotProduct(PartNormal, Dir));
+    const float   Drag  = 0.5f * Rho * Speed * Speed * Aero.DragCoefficient * Area;
+    Body-&gt;AddForceAtLocation(-Dir * Drag, PartPos);
+}</code></pre>
+<ul>
+<li><b><code>GetPhysicsLinearVelocityAtPoint</code></b>, not the actor's velocity: a spinning craft's wingtip moves faster
+than its centre. That's the "local velocity" the design doc asks for.</li>
+<li><b><code>AddForceAtLocation</code></b>, not <code>AddForce</code>: a force off the centre of mass also makes
+<b>torque</b>. That's why your doc's off-centre chute <b>weathervanes</b> the craft, with no extra code.</li>
+<li><b>Units trap:</b> Unreal is in <b>centimetres</b>. Velocity is cm/s, and <code>AddForce</code> takes kg·cm/s², so 1 N = 100
+in Unreal units. Plug cm/s into a formula with ρ in kg/m³ and you're off by a factor of 10,000 or more. Pick one: convert to
+metres, compute in newtons, multiply by 100, and document what unit <code>ReferenceArea</code> is in (right now its comment doesn't say).</li>
+<li>Apply it in a <b>physics substep</b> callback for stability at high speed. v² forces are exactly the kind that blow up with a
+big frame time.</li>
+</ul>
+
+<div class="box say"><span class="label">Say it in an interview</span>
+<p>"Drag is ½ρv²·Cd·A against the velocity. In my game it's a struct on any part that interacts with air, with area
+scaled by a dot product so orientation comes free from placement. I apply it at the part's location using the
+velocity at that point, so off-centre drag produces torque on its own."</p>
+</div>
+
+<section class="quiz">
+<h2>Quiz yourself</h2>
+<details class="q"><summary>What does the drag coefficient describe, and what are its units?</summary>
+<div class="a"><p>How badly a shape cuts through air: shape only, independent of speed and size. It has no units.</p></div></details>
+<details class="q"><summary>Write the drag equation.</summary>
+<div class="a"><p>Drag = ½ × ρ × v² × Cd × A, pointing opposite to the velocity.</p></div></details>
+<details class="q"><summary>Double the speed: what happens to drag?</summary>
+<div class="a"><p>It quadruples, because drag goes with v².</p></div></details>
+<details class="q"><summary>Why does a falling object reach terminal velocity?</summary>
+<div class="a"><p>Drag grows with v² until it equals gravity. Then the net force is zero and speed stops increasing.</p></div></details>
+<details class="q"><summary>Roughly what Cd do a sphere and a flat plate face-on have?</summary>
+<div class="a"><p>Sphere about 0.47, flat plate about 1.2. A streamlined teardrop is about 0.04.</p></div></details>
+<details class="q"><summary>Why is <code>FAeroSpec</code> a struct and not a shared base class?</summary>
+<div class="a"><p>Control surfaces and parachutes are in different inheritance branches, and UObject single inheritance can't give both a common aero parent. A struct can be carried by any class.</p></div></details>
+<details class="q"><summary>What does <code>|dot(PartNormal, VelocityDirection)|</code> do in the presented-area formula?</summary>
+<div class="a"><p>Scales the area by how much the part faces the wind: 1 face-on, 0 edge-on. The abs means front and back both catch air.</p></div></details>
+<details class="q"><summary>Drag vs lift: which direction does each act in?</summary>
+<div class="a"><p>Drag is parallel to the airflow, pushing back. Lift is perpendicular to the airflow, and can be sideways (a rudder).</p></div></details>
+<details class="q"><summary>Why can't a single <code>LiftCoefficient</code> float describe a wing fully?</summary>
+<div class="a"><p>Lift varies with angle of attack: it rises to around 15° then stalls. One number can only be the peak or slope, so it needs a formula or a curve.</p></div></details>
+<details class="q"><summary>Why use <code>GetPhysicsLinearVelocityAtPoint</code> instead of the actor's velocity?</summary>
+<div class="a"><p>A rotating body's points move at different speeds. The velocity at the part includes the spin contribution (ω × r).</p></div></details>
+<details class="q"><summary>Why <code>AddForceAtLocation</code> instead of <code>AddForce</code>?</summary>
+<div class="a"><p>A force off the centre of mass also creates torque, which is what makes an off-centre chute swing the craft round.</p></div></details>
+<details class="q"><summary>What's the units trap with drag in Unreal?</summary>
+<div class="a"><p>Unreal uses centimetres (velocity in cm/s, force in kg·cm/s², so 1 N = 100). Mixing those with ρ in kg/m³ gives wildly wrong forces. Convert deliberately.</p></div></details>
+</section>
+
+<div class="page-end"></div>
+</main>
+<script src="../assets/site.js"></script>
+</body>
+</html>

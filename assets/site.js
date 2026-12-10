@@ -46,6 +46,8 @@ const TOPICS = [
   // Shaders
   { cat: "shaders", url: "shaders/01-ddx-ddy-edges.html", title: "ddx, ddy and the colour boundary mask" },
   { cat: "shaders", url: "shaders/02-substrate-toon.html", title: "Substrate and the Toon BSDF: real cel lighting" },
+  // Physics
+  { cat: "physics", url: "physics/01-drag-coefficient.html", title: "Drag coefficient: what that float actually means" },
   // Performance
   { cat: "perf", url: "perf/profiling-triage.html", title: "22 fps, 20 minutes: profiling triage" },
   // Portfolio
@@ -62,6 +64,7 @@ const CATEGORIES = {
   unreal: "Unreal internals",
   git: "Git",
   shaders: "Shaders",
+  physics: "Game physics",
   perf: "Performance",
   portfolio: "Portfolio",
   behavioural: "Interview answers",
